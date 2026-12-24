@@ -21,6 +21,17 @@ from ox_secrets import settings
 from ox_secrets.core import common
 
 
+def _close_client(client) -> None:
+    """Close a boto3 client when it supports close().
+
+    Older boto3 clients have no close method, so check before calling it
+    to avoid turning a successful secret call into an AttributeError.
+    """
+    close = getattr(client, 'close', None)
+    if callable(close):
+        close()
+
+
 class AWSSecretServer(common.SecretServer):
     """Class to handle getting secrets from AWS.
     """
@@ -41,15 +52,21 @@ class AWSSecretServer(common.SecretServer):
         service_name = kwargs.pop('service_name', 'secretsmanager')
         session = boto3.Session(profile_name=profile_name, **kwargs)
         client = session.client(service_name=service_name)
-        if service_name == 'secretsmanager':
-            get_secret_value_response = client.get_secret_value(
-                SecretId=secret_id)
-            secret_data = get_secret_value_response['SecretString']
-        elif service_name == 'ssm':
-            get_secret_value_response = client.get_parameter(Name=secret_id)
-            secret_data = get_secret_value_response['Parameter']['Value']
-        else:
-            raise ValueError(f'Invalid service_name: {service_name}')
+        try:
+            if service_name == 'secretsmanager':
+                get_secret_value_response = client.get_secret_value(
+                    SecretId=secret_id)
+                secret_data = get_secret_value_response['SecretString']
+            elif service_name == 'ssm':
+                get_secret_value_response = client.get_parameter(
+                    Name=secret_id)
+                secret_data = get_secret_value_response['Parameter']['Value']
+            else:
+                raise ValueError(f'Invalid service_name: {service_name}')
+        finally:
+            # Close the client so its HTTP connection pool and sockets are
+            # released right away instead of at garbage collection.
+            _close_client(client)
 
         if storage == 'json':
             secret_dict = json.loads(secret_data)
@@ -118,17 +135,22 @@ class AWSSecretServer(common.SecretServer):
         session = boto3.Session(profile_name=profile_name, **kwargs)
         client = session.client(service_name=service_name)
 
-        with cls._lock:
-            my_secrets.update(new_secret_dict)
-            secret_data = json.dumps(my_secrets)
-            if service_name == 'secretsmanager':
-                response = client.put_secret_value(
-                    SecretId=category, SecretString=secret_data)
-                logging.debug('Got response %s from AWS.', response)
-            elif service_name == 'ssm':
-                response = client.put_parameter(
-                    Name=category, Value=secret_data, Type='String',
-                    Overwrite=True)
-            else:
-                raise ValueError(f'Invalid service_name: {service_name}')
-            cls._cache[category] = my_secrets
+        try:
+            with cls._lock:
+                my_secrets.update(new_secret_dict)
+                secret_data = json.dumps(my_secrets)
+                if service_name == 'secretsmanager':
+                    response = client.put_secret_value(
+                        SecretId=category, SecretString=secret_data)
+                    logging.debug('Got response %s from AWS.', response)
+                elif service_name == 'ssm':
+                    response = client.put_parameter(
+                        Name=category, Value=secret_data, Type='String',
+                        Overwrite=True)
+                else:
+                    raise ValueError(f'Invalid service_name: {service_name}')
+                cls._cache[category] = my_secrets
+        finally:
+            # Close the client so its HTTP connection pool and sockets are
+            # released right away instead of at garbage collection.
+            _close_client(client)
