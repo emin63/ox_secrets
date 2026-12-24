@@ -82,3 +82,58 @@ def test_store_secrets_to_aws_closes_clients(fake_boto3):
         {'c': 'd'}, 'foo.json')
     assert len(fake_boto3) == 2  # one for the read, one for the write
     assert all(client.closed for client in fake_boto3)
+
+
+class LegacyClient:
+    """Stand-in for an older boto3 client that has no close()."""
+
+    def __init__(self):
+        self.calls = []
+
+    def get_secret_value(self, SecretId):
+        self.calls.append(('get_secret_value', SecretId))
+        return {'SecretString': '{"a": "b"}'}
+
+    def put_secret_value(self, **kwargs):
+        self.calls.append(('put_secret_value', kwargs))
+        return {}
+
+
+@pytest.fixture
+def legacy_boto3(monkeypatch):
+    """Replace aws.boto3 with a fake whose clients lack close()."""
+    clients = []
+
+    class FakeSession:
+        def __init__(self, **kwargs):
+            pass
+
+        def client(self, service_name):
+            client = LegacyClient()
+            client.service_name = service_name
+            clients.append(client)
+            return client
+
+    fake = types.ModuleType('boto3')
+    fake.Session = FakeSession
+    monkeypatch.setattr(aws, 'boto3', fake, raising=False)
+    return clients
+
+
+def test_load_secret_from_aws_without_client_close(legacy_boto3):
+    result = aws.AWSSecretServer.load_secret_from_aws('foo.json')
+    assert result == {'a': 'b'}
+    assert len(legacy_boto3) == 1
+
+
+def test_load_secret_from_aws_without_client_close_keeps_bad_service_error(
+        legacy_boto3):
+    with pytest.raises(ValueError):
+        aws.AWSSecretServer.load_secret_from_aws(
+            'foo', service_name='bogus')
+
+
+def test_store_secrets_to_aws_without_client_close(legacy_boto3):
+    aws.AWSSecretServer.store_secrets_to_aws(
+        {'c': 'd'}, 'foo.json')
+    assert len(legacy_boto3) == 2  # one for the read, one for the write

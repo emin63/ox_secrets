@@ -21,6 +21,17 @@ from ox_secrets import settings
 from ox_secrets.core import common
 
 
+def _close_client(client) -> None:
+    """Close a boto3 client when it supports close().
+
+    Older boto3 clients have no close method, so check before calling it
+    to avoid turning a successful secret call into an AttributeError.
+    """
+    close = getattr(client, 'close', None)
+    if callable(close):
+        close()
+
+
 class AWSSecretServer(common.SecretServer):
     """Class to handle getting secrets from AWS.
     """
@@ -55,7 +66,7 @@ class AWSSecretServer(common.SecretServer):
         finally:
             # Close the client so its HTTP connection pool and sockets are
             # released right away instead of at garbage collection.
-            client.close()
+            _close_client(client)
 
         if storage == 'json':
             secret_dict = json.loads(secret_data)
@@ -142,4 +153,4 @@ class AWSSecretServer(common.SecretServer):
         finally:
             # Close the client so its HTTP connection pool and sockets are
             # released right away instead of at garbage collection.
-            client.close()
+            _close_client(client)
